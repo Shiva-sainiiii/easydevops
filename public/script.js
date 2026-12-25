@@ -866,25 +866,44 @@ const SESSIONS_MAX = 50;     // cap number of sessions kept, mirrors server/fire
 
 let sessionsState = { sessions: [], activeSessionId: null };
 
-// Fire-and-forget POST — used for the background persistence calls below.
-// Swallows errors deliberately: a failed sync shouldn't surface as a user-
-// facing error mid-chat, it just means this particular change didn't make
-// it to the server (next successful call re-syncs the latest state anyway).
-async function _syncPost(url, body) {
-  try {
-    await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-      credentials: 'same-origin',
-    });
-  } catch (e) { /* offline or server hiccup — in-memory state still works */ }
+// Background persistence. Requests ek line me jaati hain taaki messages ka
+// order na bigde. Fail hone pe user ko ek baar bata dete hain.
+let _syncChain = Promise.resolve();
+let _syncWarned = false;
+
+function _warnSync(reason) {
+  console.warn('Chat history sync failed:', reason);
+  if (_syncWarned) return;
+  _syncWarned = true;
+  renderMessage('agent', `⚠️ Chat history save/load nahi ho rahi (${reason}). Refresh pe ye chat gayab ho sakti hai.`, 'warning');
 }
 
-async function _syncDelete(url) {
-  try {
-    await fetch(url, { method: 'DELETE', credentials: 'same-origin' });
-  } catch (e) { /* see _syncPost */ }
+function _sync(url, options) {
+  _syncChain = _syncChain.then(async () => {
+    try {
+      const res = await fetch(url, { credentials: 'same-origin', ...options });
+      // 401 = logged out, uske liye login gate already hai
+      if (!res.ok && res.status !== 401) _warnSync(`error ${res.status}`);
+    } catch (e) {
+      _warnSync('network');
+    }
+  });
+  return _syncChain;
+}
+
+function _syncPost(url, body) {
+  const json = body ? JSON.stringify(body) : undefined;
+  return _sync(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: json,
+    // keepalive: turant refresh/close pe bhi request poori ho (browser limit 64KB)
+    keepalive: !json || new TextEncoder().encode(json).length < 60000,
+  });
+}
+
+function _syncDelete(url) {
+  return _sync(url, { method: 'DELETE' });
 }
 
 function titleFromMessages(messages) {
@@ -1002,8 +1021,17 @@ async function restoreChatOnLoad() {
         // if a doc somehow lacks one — every render path below assumes
         // s.messages exists without re-checking.
         state.sessions.forEach(s => { if (!Array.isArray(s.messages)) s.messages = []; });
+        // Load hone se pehle jo message bhej diye gaye, unhe overwrite mat karo
+        const local = sessionsState.sessions.filter(s => s.messages.length);
+        if (local.length) {
+          sessionsState.sessions = local.concat(state.sessions.filter(s => !local.some(l => l.id === s.id)));
+          renderChatHistoryList();
+          return;
+        }
         sessionsState = state;
       }
+    } else if (res.status !== 401) {
+      _warnSync(`error ${res.status}`);
     }
   } catch (e) {
     // Offline or not logged in yet — fall back to a fresh empty session so

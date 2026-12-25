@@ -12,8 +12,12 @@ export const maxDuration = 60;
 export async function GET() {
   const { user, err } = await requireUser();
   if (err) return err;
-  const state = await getSessionsState(user.id);
-  return safeJsonify(state);
+  try {
+    return safeJsonify(await getSessionsState(user.id));
+  } catch (e: any) {
+    console.error("chat history load failed:", e?.code, e?.message);
+    return safeJsonify({ error: "history load failed" }, 500);
+  }
 }
 
 /** Nayi khaali session banata hai aur use active kar deta hai. */

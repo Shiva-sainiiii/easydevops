@@ -12,6 +12,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ session_id: st
   const { user, err } = await requireUser();
   if (err) return err;
   const entry = await readJsonBody(req);
-  await appendMessage(user.id, session_id, entry);
+  if (typeof entry.role !== "string" || typeof entry.content !== "string") {
+    return safeJsonify({ ok: false, error: "invalid message" }, 400);
+  }
+  try {
+    await appendMessage(user.id, session_id, entry);
+  } catch (e: any) {
+    console.error("chat save failed:", e?.code, e?.message);
+    return safeJsonify({ ok: false, error: "chat save failed" }, 500);
+  }
   return safeJsonify({ ok: true });
 }
